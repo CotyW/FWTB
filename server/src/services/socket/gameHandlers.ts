@@ -44,7 +44,8 @@ export function registerGameHandlers(ctx: SocketContext, socket: Socket): void {
           currentBet: 0,
           isReady: p.isReady
         })),
-        room.config
+        room.config,
+        { pacedRunout: true }
       );
 
       activeGames.set(room.id, gameEngine);
@@ -53,9 +54,7 @@ export function registerGameHandlers(ctx: SocketContext, socket: Socket): void {
 
       const gameState = gameEngine.getGameState();
       flow.broadcastGameState(room, SOCKET_EVENTS.GAME_STARTED, gameState);
-      if (gameState.stage === 'showdown') {
-        flow.scheduleNextHand(room, gameEngine);
-      }
+      flow.scheduleFollowUp(room, gameEngine);
 
       logger.info(`Game started in room: ${room.code} with ${room.players.length} players`);
     } catch (error) {

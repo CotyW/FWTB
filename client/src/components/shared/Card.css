@@ -65,3 +65,16 @@
   font-size: 2.5rem;
   color: rgba(201, 169, 97, 0.2);
 }
+
+/* Showdown: the five cards that make the winning hand stand out, the rest fade back */
+.card.card-win {
+  border-color: #f1c40f;
+  box-shadow: 0 0 0 2px #f1c40f, 0 0 16px rgba(241, 196, 15, 0.85);
+  transform: translateY(-8%);
+  transition: transform 0.25s ease-out, box-shadow 0.25s ease-out;
+}
+
+.card.card-dim {
+  opacity: 0.4;
+  transition: opacity 0.25s ease-out;
+}

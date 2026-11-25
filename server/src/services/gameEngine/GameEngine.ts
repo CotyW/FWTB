@@ -2,7 +2,8 @@ import { Deck } from './Deck';
 import { HandEvaluator } from './HandEvaluator';
 import { LevelClock } from './LevelClock';
 import { settleShowdown } from './showdown';
-import { GameState, Player, BettingAction, GameConfig } from '../../../../shared/types/game.types';
+import { formatCard } from './formatCard';
+import { GameState, Player, BettingAction, GameConfig, LogEntry } from '../../../../shared/types/game.types';
 import { GAME_CONFIG } from '../../../../shared/constants/gameConfig';
 
 export class GameEngine {
@@ -20,6 +21,42 @@ export class GameEngine {
   private turnDeadline = 0;
   private nextHandDeadline = 0;
   private paused = false;
+  // With paced runouts the board is dealt one street at a time (via stepRunout) once betting is over
+  private readonly pacedRunout: boolean;
+  private runoutPending = false;
+  private handsShown = false;
+  private log: LogEntry[] = [];
+  private logSeq = 0;
+
+  private addLog(text: string, kind: LogEntry['kind'] = 'action'): void {
+    this.log.push({ id: ++this.logSeq, text, kind });
+    if (this.log.length > GAME_CONFIG.ACTION_LOG_SIZE) this.log.shift();
+  }
+
+  isRunningOut(): boolean {
+    return this.runoutPending;
+  }
+
+  /** Deals the next street of an all-in runout; after the river it settles the hand. */
+  stepRunout(): void {
+    if (!this.runoutPending) return;
+    this.advanceStage();
+    if (this.gameState.stage === 'showdown') this.runoutPending = false;
+  }
+
+  // Betting is over with more than one player in: turn the hands face up and deal street by street
+  private beginRunout(): void {
+    this.runoutPending = true;
+    this.logShownHands();
+  }
+
+  private logShownHands(): void {
+    if (this.handsShown) return;
+    this.handsShown = true;
+    this.gameState.players.filter(p => !p.isFolded).forEach(p => {
+      this.addLog(`${p.name} shows ${p.cards.map(formatCard).join(' ')}`);
+    });
+  }
 
   setTurnDeadline(deadline: number): void {
     this.turnDeadline = deadline;
@@ -63,7 +100,8 @@ export class GameEngine {
   // Overridable clock so level timing can be tested
   now: () => number = () => Date.now();
 
-  constructor(roomId: string, players: Player[], config: GameConfig) {
+  constructor(roomId: string, players: Player[], config: GameConfig, options: { pacedRunout?: boolean } = {}) {
+    this.pacedRunout = !!options.pacedRunout;
     this.deck = new Deck();
     this.handEvaluator = new HandEvaluator();
     this.startingSmallBlind = config.smallBlind;
@@ -101,7 +139,9 @@ export class GameEngine {
       canRaise: true,
       turnEndsAt: 0,
       nextHandAt: 0,
-      paused: false
+      paused: false,
+      runout: false,
+      log: []
     };
   }
 
@@ -120,7 +160,14 @@ export class GameEngine {
     this.gameState.pot = 0;
     this.gameState.currentBet = 0;
     this.gameState.winners = undefined;
-    
+    this.gameState.pots = undefined;
+    this.runoutPending = false;
+    this.handsShown = false;
+    this.addLog(
+      `Hand ${this.handsPlayed} · Blinds ${this.gameState.smallBlind}/${this.gameState.bigBlind}`,
+      'hand'
+    );
+
     // Reset players
     this.gameState.players.forEach(player => {
       player.cards = [];
@@ -176,6 +223,7 @@ export class GameEngine {
     sbPlayer.isAllIn = sbPlayer.chips === 0;
     this.gameState.pot += sbAmount;
     this.recordContribution(sbPlayer.id, sbAmount);
+    this.addLog(`${sbPlayer.name} posted the small blind ${sbAmount}${sbPlayer.isAllIn ? ' and is all in' : ''}`);
     
     // Big blind
     const bbAmount = Math.min(bbPlayer.chips, this.gameState.bigBlind);
@@ -184,7 +232,9 @@ export class GameEngine {
     bbPlayer.isAllIn = bbPlayer.chips === 0;
     this.gameState.pot += bbAmount;
     this.recordContribution(bbPlayer.id, bbAmount);
-    this.gameState.currentBet = bbAmount;
+    this.addLog(`${bbPlayer.name} posted the big blind ${bbAmount}${bbPlayer.isAllIn ? ' and is all in' : ''}`);
+    // Calling costs the full big blind even when the big blind player is all in for less
+    this.gameState.currentBet = this.gameState.bigBlind;
   }
 
   private dealHoleCards(): void {
@@ -197,6 +247,7 @@ export class GameEngine {
 
   handlePlayerAction(playerId: string, action: BettingAction): GameState {
     if (this.paused) throw new Error('The game is paused');
+    if (this.runoutPending) throw new Error('Betting is over for this hand');
     const player = this.gameState.players.find(p => p.id === playerId);
     if (!player) throw new Error('Player not found');
 
@@ -219,14 +270,16 @@ export class GameEngine {
         player.isFolded = true;
         // A folded player no longer needs to respond
         this.pendingCallers.delete(playerId);
+        this.addLog(`${player.name} folded`);
         break;
-      
+
       case 'check':
         if (player.currentBet !== this.gameState.currentBet) {
           throw new Error('Cannot check when there is a bet to call');
         }
         // Check counts as an action when there is no outstanding bet
         this.pendingCallers.delete(playerId);
+        this.addLog(`${player.name} checked`);
         break;
       
       case 'call':
@@ -241,10 +294,16 @@ export class GameEngine {
         if (player.chips === 0) player.isAllIn = true;
         // Caller has responded to the raise
         this.pendingCallers.delete(playerId);
+        this.addLog(callAmount > 0
+          ? `${player.name} called ${callAmount}${player.isAllIn ? ' and is all in' : ''}`
+          : `${player.name} checked`);
         break;
       
       case 'raise':
         const raiseAmount = action.amount!;
+        if (!Number.isInteger(raiseAmount)) {
+          throw new Error('Invalid raise amount');
+        }
         if (this.raiseLocked.has(playerId)) {
           throw new Error('Betting was not re-opened by the short all-in; you can only call or fold');
         }
@@ -270,6 +329,9 @@ export class GameEngine {
         this.gameState.currentBet = raiseAmount;
         if (player.chips === 0) player.isAllIn = true;
         this.registerAggression(playerId, previousBet);
+        this.addLog(
+          `${player.name} ${previousBet === 0 ? 'bet' : 'raised to'} ${raiseAmount}${player.isAllIn ? ' and is all in' : ''}`
+        );
         break;
 
       case 'all-in':
@@ -291,6 +353,7 @@ export class GameEngine {
           // If all-in did not increase the bet, they have responded
           this.pendingCallers.delete(playerId);
         }
+        this.addLog(`${player.name} went all in for ${player.currentBet}`);
         break;
 
       default:
@@ -309,9 +372,7 @@ export class GameEngine {
       this.gameState.stage = 'showdown';
       this.resolveShowdown();
     } else if (this.isBettingRoundComplete()) {
-      this.advanceStage();
-      // If no players have actions left (all-in or folded), auto-progress to showdown
-      this.autoAdvanceWhenNoActionsNeeded();
+      this.finishBettingRound();
     }
 
     return this.getGameState();
@@ -369,6 +430,9 @@ export class GameEngine {
     // If 1 or fewer players haven't folded, betting round is complete
     if (unfoldedPlayers.length <= 1) return true;
 
+    // Nobody is left who could bet or who owes a call
+    if (this.noActionPossible()) return true;
+
     // Active players who can make a decision (have chips > 0 and not all-in)
     const activeDecisionMakers = unfoldedPlayers.filter(p => p.chips > 0 && !p.isAllIn);
 
@@ -387,6 +451,16 @@ export class GameEngine {
     }
 
     return allMatched && allResponded;
+  }
+
+  // Moves on to the next street; if nobody can bet any more the rest of the board is run out
+  private finishBettingRound(): void {
+    if (this.pacedRunout && this.noActionPossible()) {
+      this.beginRunout();
+      return;
+    }
+    this.advanceStage();
+    this.autoAdvanceWhenNoActionsNeeded();
   }
 
   private advanceStage(): void {
@@ -408,16 +482,19 @@ export class GameEngine {
           this.deck.drawCard()
         ];
         this.gameState.stage = 'flop';
+        this.addLog(`Flop: ${this.gameState.communityCards.map(formatCard).join(' ')}`, 'street');
         break;
       
       case 'flop':
         this.gameState.communityCards.push(this.deck.drawCard());
         this.gameState.stage = 'turn';
+        this.addLog(`Turn: ${formatCard(this.gameState.communityCards[3])}`, 'street');
         break;
       
       case 'turn':
         this.gameState.communityCards.push(this.deck.drawCard());
         this.gameState.stage = 'river';
+        this.addLog(`River: ${formatCard(this.gameState.communityCards[4])}`, 'street');
         break;
       
       case 'river':
@@ -433,15 +510,30 @@ export class GameEngine {
   }
 
   /**
-   * Automatically advance stages when no players can act (all are all-in or folded).
-   * Deals remaining community cards to river and resolves showdown.
+   * True when the betting is over for this hand: everyone still in is all in, or the one
+   * player with chips left has already covered every all-in and has nobody to bet against.
+   */
+  private noActionPossible(): boolean {
+    const unfoldedPlayers = this.gameState.players.filter(p => !p.isFolded);
+    const decisionMakers = unfoldedPlayers.filter(p => p.chips > 0 && !p.isAllIn);
+    if (decisionMakers.length === 0) return true;
+    if (decisionMakers.length > 1) return false;
+    const last = decisionMakers[0];
+    return unfoldedPlayers.every(p => p === last || p.currentBet <= last.currentBet);
+  }
+
+  /**
+   * Automatically advance stages when no players can act (all are all-in or folded,
+   * or only one player has chips left). Deals remaining community cards to the river
+   * and resolves showdown.
    */
   private autoAdvanceWhenNoActionsNeeded(): void {
-    // Continue advancing while no decision-makers remain
+    if (this.pacedRunout) {
+      if (this.gameState.stage !== 'showdown' && this.noActionPossible()) this.beginRunout();
+      return;
+    }
     while (this.gameState.stage !== 'showdown') {
-      const unfoldedPlayers = this.gameState.players.filter(p => !p.isFolded);
-      const activeDecisionMakers = unfoldedPlayers.filter(p => p.chips > 0 && !p.isAllIn);
-      if (activeDecisionMakers.length > 0) {
+      if (!this.noActionPossible()) {
         break;
       }
       // Advance to next stage
@@ -455,11 +547,13 @@ export class GameEngine {
   }
 
   private resolveShowdown(): void {
+    this.runoutPending = false;
     const activePlayers = this.gameState.players.filter(p => !p.isFolded);
-    
+
     if (activePlayers.length === 1) {
       // Only one player left, they win
       activePlayers[0].chips += this.gameState.pot;
+      this.addLog(`${activePlayers[0].name} won ${this.gameState.pot}`, 'win');
       this.gameState.winners = [{
         playerId: activePlayers[0].id,
         playerName: activePlayers[0].name,
@@ -469,12 +563,27 @@ export class GameEngine {
       return;
     }
     
-    this.gameState.winners = settleShowdown(
+    this.logShownHands();
+    const result = settleShowdown(
       this.gameState.players,
       this.gameState.communityCards,
       this.handContributions,
       this.handEvaluator
     );
+    this.gameState.winners = result.winners;
+    this.gameState.pots = result.pots;
+
+    result.refunds.forEach(refund => {
+      this.addLog(`Uncalled bet of ${refund.amount} returned to ${refund.playerName}`);
+    });
+    result.pots.forEach(pot => {
+      const names = pot.winners.map(w => w.playerName);
+      const who = names.length > 1
+        ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} split`
+        : `${names[0]} won`;
+      const which = result.pots.length > 1 ? ` (${pot.label.toLowerCase()})` : '';
+      this.addLog(`${who} ${pot.amount} with ${pot.handDescription}${which}`, 'win');
+    });
   }
 
   private recordContribution(playerId: string, amount: number): void {
@@ -534,7 +643,9 @@ export class GameEngine {
       nextHandAt: this.nextHandDeadline,
       nextSmallBlind: LevelClock.blindsForLevel(this.startingSmallBlind, this.effectiveBlindLevel()),
       nextBigBlind: LevelClock.blindsForLevel(this.startingBigBlind, this.effectiveBlindLevel()),
-      paused: this.paused
+      paused: this.paused,
+      runout: this.runoutPending,
+      log: [...this.log]
     };
   }
 
@@ -551,13 +662,31 @@ export class GameEngine {
     const player = this.gameState.players.find(p => p.id === playerId);
     if (!player) return;
     player.isDisconnected = true;
+    this.addLog(`${player.name} left the table`);
 
     const handInProgress = ['preflop', 'flop', 'turn', 'river'].includes(this.gameState.stage);
     if (!handInProgress || player.isFolded || player.isAllIn) return;
 
+    if (this.runoutPending) {
+      // The one player who still had chips behind walks away mid-runout
+      player.isFolded = true;
+      if (this.gameState.players.filter(p => !p.isFolded).length === 1) {
+        this.gameState.stage = 'showdown';
+        this.resolveShowdown();
+      }
+      return;
+    }
+
     const current = this.gameState.players[this.gameState.currentPlayerIndex];
     if (current?.id === playerId) {
-      this.handlePlayerAction(playerId, { type: 'fold' });
+      // Leaving still folds the hand while the host has the game paused
+      const wasPaused = this.paused;
+      this.paused = false;
+      try {
+        this.handlePlayerAction(playerId, { type: 'fold' });
+      } finally {
+        this.paused = wasPaused;
+      }
       return;
     }
 
@@ -567,8 +696,7 @@ export class GameEngine {
       this.gameState.stage = 'showdown';
       this.resolveShowdown();
     } else if (this.isBettingRoundComplete()) {
-      this.advanceStage();
-      this.autoAdvanceWhenNoActionsNeeded();
+      this.finishBettingRound();
     }
   }
 
@@ -595,6 +723,7 @@ export class GameEngine {
       throw new Error(`Rebuys closed after level ${GAME_CONFIG.REBUY_LEVELS}`);
     }
     player.chips = this.startingChips;
+    this.addLog(`${player.name} rebought for ${this.startingChips}`);
     return this.getGameState();
   }
 

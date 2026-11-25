@@ -1,25 +1,21 @@
-const SUIT_SYMBOLS: Record<string, string> = {
-  hearts: '♥',
-  diamonds: '♦',
-  clubs: '♣',
-  spades: '♠'
-};
+import { formatCard } from '../gameEngine/formatCard';
 
-const formatCard = (card: any): string => {
-  if (!card) return '';
-  const suit = SUIT_SYMBOLS[card.suit] || card.suit || '';
-  return `${card.rank ?? ''}${suit}`;
-};
-
-// Converts engine cards to client strings. Only `viewerId`'s own hole cards are included;
-// everyone else (and spectators, who pass no viewer) see empty hands.
+// Converts engine cards to client strings. During a hand only `viewerId`'s own hole cards are
+// included; everyone else (and spectators, who pass no viewer) see empty hands. At a contested
+// showdown, and while the board is run out after an all-in, the hands of everyone still in are
+// turned face up for all; a pot won by everyone else folding reveals nothing.
 export function serializeGameState(gameState: any, viewerId?: string) {
+  const players: any[] = gameState.players || [];
+  const contestedShowdown =
+    (gameState.stage === 'showdown' || gameState.runout) && players.filter(p => !p.isFolded).length > 1;
   return {
     ...gameState,
     communityCards: (gameState.communityCards || []).map(formatCard),
-    players: (gameState.players || []).map((p: any) => ({
+    players: players.map((p: any) => ({
       ...p,
-      cards: p.id === viewerId ? (p.cards || []).map(formatCard) : []
+      cards: p.id === viewerId || (contestedShowdown && !p.isFolded)
+        ? (p.cards || []).map(formatCard)
+        : []
     }))
   };
 }

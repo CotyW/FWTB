@@ -3,8 +3,38 @@
   width: 100%;
   min-height: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr) 220px;
   grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "header header"
+    "stage log"
+    "controls controls";
   gap: 0.5rem;
+}
+
+.table-header {
+  grid-area: header;
+}
+
+.table-stage {
+  grid-area: stage;
+}
+
+.controls-section {
+  grid-area: controls;
+}
+
+/* Narrow screens: the action log drops below the table */
+@media (max-width: 900px) {
+  .game-container {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "header"
+      "stage"
+      "log"
+      "controls";
+  }
 }
 
 /* Top bar: blinds, level timer and turn timer */
@@ -219,20 +249,6 @@
   font-size: calc(var(--card-w) * 0.25);
 }
 
-.winners-overlay {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 50;
-  pointer-events: none;
-}
-
-.winners-overlay > * {
-  pointer-events: auto;
-}
-
 .winners-section {
   background: rgba(10, 20, 14, 0.94);
   box-shadow: 0 8px 30px rgba(0, 0, 0, 0.6);
@@ -248,6 +264,19 @@
   justify-content: center;
   gap: 1rem;
   color: #ecf0f1;
+}
+
+.winner-pot {
+  color: #bdc3c7;
+  text-transform: uppercase;
+  font-size: 0.7rem;
+  letter-spacing: 0.5px;
+  align-self: center;
+}
+
+.runout-notice {
+  color: #f1c40f;
+  font-weight: 700;
 }
 
 .winner-name {

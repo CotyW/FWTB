@@ -24,6 +24,7 @@ export class GameFlow {
   private timeoutStreaks: Map<string, number> = new Map(); // playerId -> consecutive turn timeouts
   private nextHandTimers: Map<string, { timer: NodeJS.Timeout; dueAt: number; run: () => void }> = new Map();
   private pauses: Map<string, PauseState> = new Map();
+  private runoutTimers: Map<string, NodeJS.Timeout> = new Map();
 
   constructor(private io: Server, private activeGames: Map<string, GameEngine>) {}
 
@@ -43,9 +44,36 @@ export class GameFlow {
     this.armTurnTimer(room, gameEngine);
     const gameState = gameEngine.getGameState();
     this.broadcastGameState(room, SOCKET_EVENTS.GAME_UPDATE, gameState);
+    this.scheduleFollowUp(room, gameEngine);
+  }
+
+  // Queues whatever happens next without player input: the next hand, or the next street of an all-in runout
+  scheduleFollowUp(room: Room, gameEngine: GameEngine): void {
+    const gameState = gameEngine.getGameState();
     if (gameState.stage === 'showdown' && gameState.winners) {
       this.scheduleNextHand(room, gameEngine);
+    } else if (gameState.runout) {
+      this.scheduleRunoutStep(room, gameEngine);
     }
+  }
+
+  private clearRunoutTimer(roomId: string): void {
+    const timer = this.runoutTimers.get(roomId);
+    if (timer) clearTimeout(timer);
+    this.runoutTimers.delete(roomId);
+  }
+
+  // Hands are face up; after a beat, deal the next street (or settle the hand after the river)
+  private scheduleRunoutStep(room: Room, gameEngine: GameEngine): void {
+    this.clearRunoutTimer(room.id);
+    if (this.pauses.has(room.id)) return; // picked up again when the host resumes
+    const timer = setTimeout(() => {
+      this.runoutTimers.delete(room.id);
+      if (this.activeGames.get(room.id) !== gameEngine) return;
+      gameEngine.stepRunout();
+      this.publishState(room, gameEngine);
+    }, GAME_CONFIG.RUNOUT_STEP_MS);
+    this.runoutTimers.set(room.id, timer);
   }
 
   // A manual action (or "I'm back") ends any sit-out
@@ -69,7 +97,7 @@ export class GameFlow {
     this.clearTurnTimer(room.id);
     const state = gameEngine.getGameState();
     const stage = state.stage;
-    if (this.activeGames.get(room.id) !== gameEngine || stage === 'showdown' || stage === 'waiting') {
+    if (this.activeGames.get(room.id) !== gameEngine || stage === 'showdown' || stage === 'waiting' || state.runout) {
       gameEngine.setTurnDeadline(0);
       const paused = this.pauses.get(room.id);
       if (paused) paused.turnRemaining = null;
@@ -152,6 +180,7 @@ export class GameFlow {
         entry.turnRemaining = Math.max(0, gameEngine.getGameState().turnEndsAt - now);
       }
       this.clearTurnTimer(room.id);
+      this.clearRunoutTimer(room.id);
       const queued = this.nextHandTimers.get(room.id);
       if (queued) {
         clearTimeout(queued.timer);
@@ -175,6 +204,7 @@ export class GameFlow {
         );
       }
       if (entry.nextHand) this.queueNextHand(room, gameEngine, entry.nextHand.remaining, entry.nextHand.run);
+      if (gameEngine.isRunningOut()) this.scheduleRunoutStep(room, gameEngine);
     }
 
     this.broadcastGameState(room, SOCKET_EVENTS.GAME_UPDATE, gameEngine.getGameState());
@@ -203,9 +233,7 @@ export class GameFlow {
         this.armTurnTimer(room, gameEngine);
         const nextGameState = gameEngine.getGameState();
         this.broadcastGameState(room, SOCKET_EVENTS.NEXT_HAND, nextGameState);
-        if (nextGameState.stage === 'showdown') {
-          this.scheduleNextHand(room, gameEngine);
-        }
+        this.scheduleFollowUp(room, gameEngine);
       } catch (error) {
         logger.warn('Sit-and-go ended before a winner was determined', error);
         room.endGame();

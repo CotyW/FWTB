@@ -219,12 +219,12 @@ function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <h1>ðŸŽ° Texas Hold'em Poker</h1>
+        <h1>🎰 Texas Hold'em Poker</h1>
         <div className="connection-status">
           {connected ? (
-            <span className="status-online">â— Online</span>
+            <span className="status-online">● Online</span>
           ) : (
-            <span className="status-offline">â— Offline</span>
+            <span className="status-offline">● Offline</span>
           )}
         </div>
       </header>

@@ -133,3 +133,18 @@
     opacity: 0.7;
   }
 }
+
+/* Showdown */
+.player-seat.winner .seat-card {
+  border-color: #f1c40f;
+  box-shadow: 0 0 14px rgba(241, 196, 15, 0.55);
+}
+
+.card-code.win {
+  border-color: #f1c40f;
+  box-shadow: 0 0 0 2px #f1c40f, 0 0 10px rgba(241, 196, 15, 0.85);
+}
+
+.card-code.dim {
+  opacity: 0.45;
+}

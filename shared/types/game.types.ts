@@ -42,7 +42,16 @@ export interface GameState {
   turnEndsAt: number;
   nextHandAt: number; // 0 when no hand is queued
   paused: boolean;
+  runout: boolean; // betting is over (all-in); hands are face up and the board is being dealt out
+  log: LogEntry[]; // recent table events, oldest first
   winners?: WinnerInfo[];
+  pots?: PotResult[]; // set at a contested showdown: main pot first, then side pots
+}
+
+export interface LogEntry {
+  id: number;
+  text: string;
+  kind: 'hand' | 'action' | 'street' | 'win';
 }
 
 // Wire format: cards are serialized to display strings (e.g. "A♠") before being sent to clients
@@ -61,6 +70,14 @@ export interface WinnerInfo {
   playerName: string;
   amount: number;
   handDescription: string;
+  winningCards?: string[]; // the five cards that make the hand, as display strings (e.g. "A♠")
+}
+
+export interface PotResult {
+  label: string; // "Pot", "Main pot", "Side pot", "Side pot 2"...
+  amount: number;
+  handDescription: string;
+  winners: Array<{ playerId: string; playerName: string; amount: number }>;
 }
 
 export interface BettingAction {

@@ -3,9 +3,11 @@ import './Card.css';
 
 interface CardProps {
   value: string;
+  // 'win': part of the winning hand; 'dim': shown at showdown but not part of it
+  emphasis?: 'win' | 'dim';
 }
 
-const Card: React.FC<CardProps> = ({ value }) => {
+const Card: React.FC<CardProps> = ({ value, emphasis }) => {
   const getRankColor = (rank: string) => {
     if (rank === '♥' || rank === '♦') return 'red';
     return 'black';
@@ -23,7 +25,7 @@ const Card: React.FC<CardProps> = ({ value }) => {
   const rank = value.substring(0, value.length - 1);
 
   return (
-    <div className={`card card-${getRankColor(suit)}`}>
+    <div className={`card card-${getRankColor(suit)}${emphasis ? ` card-${emphasis}` : ''}`}>
       <div className="card-content">
         <div className="card-rank">{rank}</div>
         <div className="card-suit">{suit}</div>

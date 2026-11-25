@@ -9,9 +9,14 @@ interface PlayerSeatProps {
   player?: Player;
   isMe?: boolean;
   isCurrentPlayer: boolean;
+  isWinner?: boolean;
+  // Cards of the winning hand; when given, hole cards outside it are dimmed
+  winningCards?: Set<string>;
 }
 
-const PlayerSeat: React.FC<PlayerSeatProps> = ({ player, isMe = false, isCurrentPlayer }) => {
+const PlayerSeat: React.FC<PlayerSeatProps> = ({ player, isMe = false, isCurrentPlayer, isWinner = false, winningCards }) => {
+  const emphasis = (card: string) =>
+    winningCards && winningCards.size > 0 ? (winningCards.has(card) ? 'win' : 'dim') : '';
   if (!player) {
     return (
       <div className="player-seat empty">
@@ -23,7 +28,7 @@ const PlayerSeat: React.FC<PlayerSeatProps> = ({ player, isMe = false, isCurrent
   }
 
   return (
-    <div className={`player-seat ${isCurrentPlayer ? 'current' : ''} ${isMe ? 'me' : ''} ${player.isFolded ? 'folded' : ''}`}>
+    <div className={`player-seat ${isCurrentPlayer ? 'current' : ''} ${isMe ? 'me' : ''} ${player.isFolded ? 'folded' : ''} ${isWinner ? 'winner' : ''}`}>
       <div className="seat-card">
         <div className="player-name">{player.name}{isMe ? ' (you)' : ''}</div>
         <div className="chips-display">${player.chips}</div>
@@ -31,7 +36,7 @@ const PlayerSeat: React.FC<PlayerSeatProps> = ({ player, isMe = false, isCurrent
         {player.cards && player.cards.length > 0 && (
           <div className="player-cards">
             {player.cards.map((card, i) => (
-              <span key={i} className={`card-code ${/[♥♦]/.test(card) ? 'red' : 'black'}`}>
+              <span key={i} className={`card-code ${/[♥♦]/.test(card) ? 'red' : 'black'} ${emphasis(card)}`}>
                 {card}
               </span>
             ))}

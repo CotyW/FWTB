@@ -12,6 +12,8 @@ export const GAME_CONFIG = {
   MAX_LEVEL_MINUTES: 60,
   REBUY_LEVELS: 4, // rebuys allowed while the blind level is at or below this
   REBUY_WINDOW_MS: 60000, // extra time busted players get to rebuy after the winning hand is shown
+  RUNOUT_STEP_MS: 2000, // pause between streets when the board is run out after an all-in
+  ACTION_LOG_SIZE: 60, // how many recent table events are kept for the action feed
   SHOWDOWN_DISPLAY_MS: 10000, // how long the winning hand stays on screen before the next hand
   TURN_TIME_MS: 30000, // time a player has to act before being auto-checked/folded
   MIN_STARTING_CHIPS: 100,

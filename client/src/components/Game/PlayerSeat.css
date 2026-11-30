@@ -96,6 +96,7 @@
 }
 
 .status-folded,
+.status-offline,
 .status-allin,
 .status-current {
   margin-top: 0.2rem;
@@ -147,4 +148,12 @@
 
 .card-code.dim {
   opacity: 0.45;
+}
+
+.status-offline {
+  background: rgba(245, 158, 11, 0.3);
+}
+
+.player-seat.offline .seat-card {
+  opacity: 0.6;
 }

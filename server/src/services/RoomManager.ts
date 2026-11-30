@@ -246,26 +246,26 @@ export class RoomManager {
   }
 
   /**
-   * Restore player session (reconnection)
+   * Move a player's seat onto a new socket (reconnection). The session token must match the
+   * one handed out when they joined; the previous socket id is returned so it can be retired.
    */
-  restorePlayerSession(oldSocketId: string, newSocketId: string): Player | null {
-    const roomId = this.playerRooms.get(oldSocketId);
-    if (!roomId) return null;
+  restorePlayerSession(
+    roomCode: string,
+    sessionToken: string,
+    newSocketId: string
+  ): { room: Room; player: Player; previousSocketId: string } | null {
+    const room = this.getRoomByCode(String(roomCode || '').trim().toUpperCase());
+    if (!room || !sessionToken) return null;
 
-    const room = this.rooms.get(roomId);
-    if (!room) return null;
-
-    const player = room.getPlayerBySocketId(oldSocketId);
+    const player = room.players.find(p => p.sessionToken === sessionToken);
     if (!player) return null;
 
-    // Update player's socket ID
+    const previousSocketId = player.socketId;
     player.updateSocketId(newSocketId);
-    
-    // Update mappings
-    this.playerRooms.delete(oldSocketId);
-    this.playerRooms.set(newSocketId, roomId);
+    this.playerRooms.delete(previousSocketId);
+    this.playerRooms.set(newSocketId, room.id);
 
     logger.info(`Player ${player.name} reconnected in room ${room.code}`);
-    return player;
+    return { room, player, previousSocketId };
   }
 }

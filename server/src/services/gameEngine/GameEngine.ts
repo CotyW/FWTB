@@ -654,6 +654,14 @@ export class GameEngine {
     if (player) player.isSittingOut = sittingOut;
   }
 
+  // A dropped connection: the seat stays, but the player sits out (fast auto check/fold) until they return
+  setOffline(playerId: string, offline: boolean): void {
+    const player = this.gameState.players.find(p => p.id === playerId);
+    if (!player) return;
+    player.isOffline = offline;
+    if (offline) player.isSittingOut = true;
+  }
+
   /**
    * A player left mid-game. Their hand is folded (unless already all in) and they are
    * dropped from the table before the next hand; their chips leave with them.

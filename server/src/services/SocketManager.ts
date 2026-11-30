@@ -21,6 +21,7 @@ export class SocketManager {
       playerSockets: new Map(),
       spectators: new Map(),
       actionLocks: new Map(),
+      reconnectTimers: new Map(),
       flow: new GameFlow(io, activeGames)
     };
   }

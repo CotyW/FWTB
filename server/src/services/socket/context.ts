@@ -11,5 +11,6 @@ export interface SocketContext {
   playerSockets: Map<string, string>; // playerId -> socketId
   spectators: Map<string, string>; // socketId -> roomId
   actionLocks: Map<string, boolean>; // roomId -> action in progress
+  reconnectTimers: Map<string, NodeJS.Timeout>; // playerId -> seat release after a dropped connection
   flow: GameFlow;
 }

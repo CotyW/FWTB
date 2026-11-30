@@ -1,5 +1,6 @@
 import { Socket } from 'socket.io';
 import { Room } from '../../models/Room';
+import { Player } from '../../models/Player';
 import { SOCKET_EVENTS } from '../../../../shared/constants/socketEvents';
 import { GAME_CONFIG, clampStartingChips, clampBlinds, blindsForStack } from '../../../../shared/constants/gameConfig';
 import { RoomConfig } from '../../../../shared/types/game.types';
@@ -28,25 +29,23 @@ function leaveSpectating(ctx: SocketContext, socket: Socket): boolean {
   return true;
 }
 
-export function removePlayerFromRoom(ctx: SocketContext, socket: Socket, reason: string = 'Unknown'): void {
+function clearReconnectTimer(ctx: SocketContext, playerId: string): void {
+  const timer = ctx.reconnectTimers.get(playerId);
+  if (timer) clearTimeout(timer);
+  ctx.reconnectTimers.delete(playerId);
+}
+
+// Takes a player out of their room for good: folds them out of a running game and frees the seat
+function releaseSeat(ctx: SocketContext, room: Room, player: Player, reason: string): void {
   const { io, roomManager, activeGames, playerSockets, flow } = ctx;
-  if (leaveSpectating(ctx, socket)) return;
-  const room = roomManager.findRoomBySocketId(socket.id);
-  if (!room) return;
-
-  const player = room.getPlayerBySocketId(socket.id);
-
-  roomManager.removePlayer(room.id, socket.id);
-  socket.leave(room.id);
-
-  if (player) {
-    playerSockets.delete(player.id);
-  }
+  clearReconnectTimer(ctx, player.id);
+  roomManager.removePlayer(room.id, player.socketId);
+  playerSockets.delete(player.id);
 
   if (room.players.length > 0) {
     io.to(room.id).emit(SOCKET_EVENTS.PLAYER_LEFT, {
-      playerId: player?.id,
-      playerName: player?.name,
+      playerId: player.id,
+      playerName: player.name,
       remainingPlayers: room.players.length,
       reason
     });
@@ -54,7 +53,7 @@ export function removePlayerFromRoom(ctx: SocketContext, socket: Socket, reason:
 
     // If game is playing and player was in it, fold them out through the engine
     const gameEngine = activeGames.get(room.id);
-    if (room.status === 'playing' && gameEngine && player) {
+    if (room.status === 'playing' && gameEngine) {
       flow.forgetPlayer(player.id);
       const wasLive = !['showdown', 'waiting'].includes(gameEngine.getGameState().stage);
       gameEngine.forfeitPlayer(player.id);
@@ -69,6 +68,102 @@ export function removePlayerFromRoom(ctx: SocketContext, socket: Socket, reason:
     activeGames.delete(room.id);
     logger.info(`Room ${room.code} is now empty and deleted`);
   }
+}
+
+export function removePlayerFromRoom(ctx: SocketContext, socket: Socket, reason: string = 'Unknown'): void {
+  if (leaveSpectating(ctx, socket)) return;
+  const room = ctx.roomManager.findRoomBySocketId(socket.id);
+  const player = room?.getPlayerBySocketId(socket.id);
+  if (!room || !player) return;
+  socket.leave(room.id);
+  releaseSeat(ctx, room, player, reason);
+}
+
+// A dropped connection keeps the seat for a grace period. In a game the player sits out
+// (auto check/fold) meanwhile; if they have not rejoined when it runs out, they leave for good.
+export function holdSeat(ctx: SocketContext, socket: Socket): void {
+  const { io, roomManager, activeGames, playerSockets, flow, reconnectTimers } = ctx;
+  if (leaveSpectating(ctx, socket)) return;
+  const room = roomManager.findRoomBySocketId(socket.id);
+  // No match also covers a seat that already moved to a newer socket
+  const player = room?.getPlayerBySocketId(socket.id);
+  if (!room || !player) return;
+  if (room.status === 'finished') {
+    releaseSeat(ctx, room, player, 'Player disconnected');
+    return;
+  }
+
+  player.isOffline = true;
+  playerSockets.delete(player.id);
+  const gameEngine = activeGames.get(room.id);
+  gameEngine?.setOffline(player.id, true);
+
+  clearReconnectTimer(ctx, player.id);
+  reconnectTimers.set(player.id, setTimeout(() => {
+    reconnectTimers.delete(player.id);
+    const stillHeld = roomManager.getRoomByCode(room.code) === room && room.getPlayer(player.id) === player;
+    if (stillHeld && player.isOffline) releaseSeat(ctx, room, player, 'Player did not reconnect');
+  }, GAME_CONFIG.RECONNECT_GRACE_MS));
+
+  io.to(room.id).emit(SOCKET_EVENTS.PLAYER_DISCONNECTED, { playerId: player.id, playerName: player.name });
+  io.to(room.id).emit(SOCKET_EVENTS.ROOM_UPDATE, { room: room.toJSON() });
+  if (gameEngine) flow.broadcastGameState(room, SOCKET_EVENTS.GAME_UPDATE, gameEngine.getGameState());
+  logger.info(`${player.name} dropped from room ${room.code}; seat held for rejoin`);
+}
+
+// A client whose connection dropped (or whose page reloaded) reclaims its seat with its session token
+export function rejoinRoom(ctx: SocketContext, socket: Socket, data: { roomCode?: string; sessionToken?: string }): void {
+  const { io, roomManager, activeGames, playerSockets, flow } = ctx;
+  const fail = (message: string) => { socket.emit(SOCKET_EVENTS.REJOIN_FAILED, { message }); };
+  const roomCode = String(data?.roomCode || '').trim().toUpperCase();
+  if (roomManager.getRoomByCode(roomCode)?.status === 'finished') return fail('That game has finished');
+  const restored = roomManager.restorePlayerSession(roomCode, String(data?.sessionToken || ''), socket.id);
+  if (!restored) return fail('Your seat is no longer available');
+  const { room, player, previousSocketId } = restored;
+
+  // The same seat open in another tab: that tab is retired (its disconnect no longer matches the seat)
+  if (previousSocketId !== socket.id) {
+    const previous = io.sockets.sockets.get(previousSocketId);
+    if (previous) {
+      previous.emit(SOCKET_EVENTS.SESSION_REPLACED, { message: 'Your seat was opened in another window' });
+      previous.leave(room.id);
+      previous.disconnect(true);
+    }
+  }
+
+  leaveSpectating(ctx, socket);
+  clearReconnectTimer(ctx, player.id);
+  player.isOffline = false;
+  playerSockets.set(player.id, socket.id);
+  socket.join(room.id);
+
+  const gameEngine = activeGames.get(room.id);
+  if (gameEngine) {
+    gameEngine.setOffline(player.id, false);
+    flow.playerIsActive(gameEngine, player.id);
+  }
+
+  socket.emit(SOCKET_EVENTS.REJOINED, {
+    ...seatPayload(room, player),
+    status: room.status,
+    gameState: gameEngine ? serializeGameState(gameEngine.getGameState(), player.id) : null
+  });
+  socket.to(room.id).emit(SOCKET_EVENTS.ROOM_UPDATE, { room: room.toJSON() });
+  if (gameEngine) flow.broadcastGameState(room, SOCKET_EVENTS.GAME_UPDATE, gameEngine.getGameState());
+  logger.info(`${player.name} rejoined room ${room.code}`);
+}
+
+// What a player's client needs to (re)enter their room
+function seatPayload(room: Room, player: Player) {
+  return {
+    roomId: room.id,
+    roomCode: room.code,
+    hostId: room.hostId,
+    playerId: player.id,
+    sessionToken: player.sessionToken,
+    config: room.config,
+    players: room.players.map(p => p.toJSON())
+  };
 }
 
 export function registerRoomHandlers(ctx: SocketContext, socket: Socket): void {
@@ -90,18 +185,9 @@ export function registerRoomHandlers(ctx: SocketContext, socket: Socket): void {
 
       socket.join(room.id);
       const hostPlayer = room.players[0];
-      if (hostPlayer) {
-        playerSockets.set(hostPlayer.id, socket.id);
-      }
+      playerSockets.set(hostPlayer.id, socket.id);
 
-      socket.emit(SOCKET_EVENTS.ROOM_CREATED, {
-        roomId: room.id,
-        roomCode: room.code,
-        hostId: room.hostId,
-        playerId: hostPlayer?.id,
-        config: room.config,
-        players: room.players.map(p => p.toJSON())
-      });
+      socket.emit(SOCKET_EVENTS.ROOM_CREATED, seatPayload(room, hostPlayer));
       io.to(room.id).emit(SOCKET_EVENTS.ROOM_UPDATE, { room: room.toJSON() });
 
       logger.info(`Room created: ${room.code} by ${playerName}`);
@@ -117,20 +203,11 @@ export function registerRoomHandlers(ctx: SocketContext, socket: Socket): void {
 
       socket.join(room.id);
       const joinedPlayer = room.players[room.players.length - 1];
-      if (joinedPlayer) {
-        playerSockets.set(joinedPlayer.id, socket.id);
-      }
+      playerSockets.set(joinedPlayer.id, socket.id);
 
-      socket.emit(SOCKET_EVENTS.ROOM_JOINED, {
-        roomId: room.id,
-        roomCode: room.code,
-        hostId: room.hostId,
-        playerId: joinedPlayer?.id,
-        config: room.config,
-        players: room.players.map(p => p.toJSON())
-      });
+      socket.emit(SOCKET_EVENTS.ROOM_JOINED, seatPayload(room, joinedPlayer));
       socket.to(room.id).emit(SOCKET_EVENTS.PLAYER_JOINED, {
-        player: joinedPlayer?.toJSON(),
+        player: joinedPlayer.toJSON(),
         totalPlayers: room.players.length
       });
       io.to(room.id).emit(SOCKET_EVENTS.ROOM_UPDATE, { room: room.toJSON() });
@@ -226,8 +303,16 @@ export function registerRoomHandlers(ctx: SocketContext, socket: Socket): void {
     }
   });
 
+  socket.on(SOCKET_EVENTS.REJOIN_ROOM, (data: { roomCode?: string; sessionToken?: string }) => {
+    try {
+      rejoinRoom(ctx, socket, data);
+    } catch (error) {
+      socket.emit(SOCKET_EVENTS.REJOIN_FAILED, { message: errorMessage(error, 'Failed to rejoin') });
+    }
+  });
+
   socket.on(SOCKET_EVENTS.DISCONNECT, () => {
     logger.info(`Client disconnected: ${socket.id}`);
-    removePlayerFromRoom(ctx, socket, 'Player disconnected');
+    holdSeat(ctx, socket);
   });
 }

@@ -10,6 +10,7 @@ export interface PlayerJoinedEvent {
   players: PublicPlayer[];
   hostId: string;
   playerId: string;
+  sessionToken?: string;
   config: {
     startingChips: number;
     smallBlind?: number;
@@ -29,6 +30,45 @@ export interface GameEndedEvent {
     chips: number;
   };
   reason: string;
+}
+
+export interface RejoinedEvent extends PlayerJoinedEvent {
+  status: 'waiting' | 'playing' | 'finished';
+  gameState: GameState | null;
+}
+
+// The seat this browser holds, kept so a reload or dropped connection can reclaim it
+interface SavedSeat {
+  roomCode: string;
+  sessionToken: string;
+}
+
+const SEAT_KEY = 'poker.seat';
+
+function loadSeat(): SavedSeat | null {
+  try {
+    const seat = JSON.parse(localStorage.getItem(SEAT_KEY) || 'null');
+    return seat?.roomCode && seat?.sessionToken ? seat : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSeat(data: { roomCode?: string; sessionToken?: string }): void {
+  if (!data.roomCode || !data.sessionToken) return;
+  try {
+    localStorage.setItem(SEAT_KEY, JSON.stringify({ roomCode: data.roomCode, sessionToken: data.sessionToken }));
+  } catch {
+    // Storage unavailable (private mode): the seat just can't survive a reload
+  }
+}
+
+function clearSeat(): void {
+  try {
+    localStorage.removeItem(SEAT_KEY);
+  } catch {
+    // ignore
+  }
 }
 
 class SocketService {
@@ -55,15 +95,24 @@ class SocketService {
           reconnection: true,
           reconnectionDelay: 1000,
           reconnectionDelayMax: 5000,
-          reconnectionAttempts: 5,
+          reconnectionAttempts: Infinity,
         });
 
+        // Every (re)connection gets a new socket id, so a held seat is reclaimed with its token
         this.socket.on(SOCKET_EVENTS.CONNECT, () => {
+          const seat = loadSeat();
+          if (seat) this.socket?.emit(SOCKET_EVENTS.REJOIN_ROOM, seat);
           this.isConnected = true;
           this.notifyConnection();
           console.log('Connected to server');
           resolve();
         });
+
+        this.socket.on(SOCKET_EVENTS.ROOM_CREATED, saveSeat);
+        this.socket.on(SOCKET_EVENTS.ROOM_JOINED, saveSeat);
+        this.socket.on(SOCKET_EVENTS.REJOINED, saveSeat);
+        this.socket.on(SOCKET_EVENTS.REJOIN_FAILED, clearSeat);
+        this.socket.on(SOCKET_EVENTS.GAME_ENDED, clearSeat);
 
         this.socket.on(SOCKET_EVENTS.CONNECT_ERROR, (error) => {
           console.error('Connection error:', error);
@@ -164,7 +213,12 @@ class SocketService {
     this.socket.emit(SOCKET_EVENTS.PLAYER_ACTION, { action: serverAction, amount: amount || 0 });
   }
 
+  hasSavedSeat(): boolean {
+    return loadSeat() !== null;
+  }
+
   leaveRoom(): void {
+    clearSeat();
     if (!this.socket) {
       console.error('Socket not connected');
       return;
@@ -223,6 +277,19 @@ class SocketService {
   onGameEnded(callback: (data: GameEndedEvent) => void): void {
     if (!this.socket) return;
     this.socket.on(SOCKET_EVENTS.GAME_ENDED, callback);
+  }
+
+  onRejoined(callback: (data: RejoinedEvent) => void): void {
+    this.socket?.on(SOCKET_EVENTS.REJOINED, callback);
+  }
+
+  onRejoinFailed(callback: (data: { message: string }) => void): void {
+    this.socket?.on(SOCKET_EVENTS.REJOIN_FAILED, callback);
+  }
+
+  // This tab's seat was taken over by another tab; the server has closed this connection
+  onSessionReplaced(callback: (data: { message: string }) => void): void {
+    this.socket?.on(SOCKET_EVENTS.SESSION_REPLACED, callback);
   }
 
   onPlayerDisconnected(callback: (data: any) => void): void {

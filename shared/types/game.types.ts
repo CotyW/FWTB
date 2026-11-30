@@ -16,7 +16,8 @@ export interface Player {
   currentBet: number;
   isReady?: boolean;
   isSittingOut?: boolean;
-  isDisconnected?: boolean;
+  isDisconnected?: boolean; // left the table for good (forfeited)
+  isOffline?: boolean; // connection dropped; seat is held while they rejoin
 }
 
 export interface GameState {

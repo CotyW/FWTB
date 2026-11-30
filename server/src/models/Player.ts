@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Card } from '../../../shared/types/game.types';
 
 export class Player {
@@ -11,6 +12,9 @@ export class Player {
   isAllIn: boolean;
   currentBet: number;
   isReady: boolean;
+  isOffline: boolean;
+  // Secret handed only to this player's client; presenting it again reclaims the seat after a dropped connection
+  readonly sessionToken: string = randomUUID();
 
   constructor(
     id: string,
@@ -29,6 +33,7 @@ export class Player {
     this.isAllIn = false;
     this.currentBet = 0;
     this.isReady = false;
+    this.isOffline = false;
   }
 
   placeBet(amount: number): number {
@@ -87,7 +92,8 @@ export class Player {
       isFolded: this.isFolded,
       isAllIn: this.isAllIn,
       currentBet: this.currentBet,
-      isReady: this.isReady
+      isReady: this.isReady,
+      isOffline: this.isOffline
     };
   }
 }

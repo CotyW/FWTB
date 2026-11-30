@@ -104,6 +104,7 @@ interface LandingProps {
 interface LobbyPlayer {
   id: string;
   name: string;
+  isOffline?: boolean;
 }
 
 interface RoomLobbyProps {
@@ -358,6 +359,7 @@ export const RoomLobby: React.FC<RoomLobbyProps> = ({ roomCode, players, hostId,
               <span>{p.name}</span>
               {p.id === hostId && <span className="badge">Host</span>}
               {p.id === currentPlayerId && <span className="badge">You</span>}
+              {p.isOffline && <span className="badge">Reconnecting…</span>}
             </div>
           ))
         ) : (

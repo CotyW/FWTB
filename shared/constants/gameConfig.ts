@@ -21,6 +21,7 @@ export const GAME_CONFIG = {
   MAX_BLIND_LEVEL: 30, // upper bound when the host steps blinds up manually
   AUTO_SIT_OUT_TIMEOUTS: 2, // consecutive turn timeouts before a player is sat out
   SITTING_OUT_DELAY_MS: 1500, // how long a sitting-out player's turn lasts before auto-acting
+  RECONNECT_GRACE_MS: 180000, // how long a dropped player's seat is held for them to rejoin
 } as const;
 
 // Clamp a requested starting stack to the allowed range

@@ -42,7 +42,9 @@ export function registerGameHandlers(ctx: SocketContext, socket: Socket): void {
           isFolded: false,
           isAllIn: false,
           currentBet: 0,
-          isReady: p.isReady
+          isReady: p.isReady,
+          isOffline: p.isOffline,
+          isSittingOut: p.isOffline
         })),
         room.config,
         { pacedRunout: true }

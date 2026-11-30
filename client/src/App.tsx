@@ -159,6 +159,46 @@ function App() {
       }));
     });
 
+    // Back in our held seat after a reload or a dropped connection
+    socketService.onRejoined((data) => {
+      setAppState((prev) => ({
+        ...prev,
+        view: data.status === 'playing' && data.gameState ? 'game' : 'lobby',
+        isSpectator: false,
+        roomId: data.roomId,
+        roomCode: data.roomCode,
+        hostId: data.hostId,
+        playerId: data.playerId,
+        playerName: data.players.find((p) => p.id === data.playerId)?.name || prev.playerName,
+        players: data.players || [],
+        gameState: data.gameState ?? prev.gameState,
+        startingChips: data.config?.startingChips || prev.startingChips,
+        smallBlind: data.config?.smallBlind || prev.smallBlind,
+        bigBlind: data.config?.bigBlind || prev.bigBlind,
+        levelMinutes: data.config?.levelMinutes || prev.levelMinutes,
+        error: null,
+      }));
+    });
+
+    socketService.onRejoinFailed((data) => {
+      setAppState((prev) =>
+        prev.view === 'lobby' || prev.view === 'game'
+          ? { ...prev, view: 'landing', roomCode: '', roomId: '', gameState: null, error: data.message }
+          : prev
+      );
+    });
+
+    socketService.onSessionReplaced((data) => {
+      setAppState((prev) => ({
+        ...prev,
+        view: 'landing',
+        roomCode: '',
+        roomId: '',
+        gameState: null,
+        error: data.message,
+      }));
+    });
+
     socketService.onGameEnded((data) => {
       setAppState((prev) => ({
         ...prev,
@@ -236,6 +276,10 @@ function App() {
             Dismiss
           </button>
         </div>
+      )}
+
+      {!connected && (appState.view === 'lobby' || appState.view === 'game') && !appState.isSpectator && (
+        <div className="reconnect-banner">Connection lost — reconnecting… your seat is being held.</div>
       )}
 
       <main className="app-main">
